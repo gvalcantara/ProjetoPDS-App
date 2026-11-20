@@ -11,7 +11,7 @@ from uuid import uuid4
 
 from fastapi import BackgroundTasks, FastAPI, File, Form, HTTPException, UploadFile
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, ValidationError, model_validator
-from hattrick_ai import CalibradorCampo, ExtratorTrajetorias, LeitorVideo
+from hattrick_ai import CalibradorCampo, DetectorAcoesBola, ExtratorTrajetorias, LeitorVideo
 
 
 class FieldMarks(BaseModel):
@@ -112,6 +112,19 @@ def process_submission(folder: Path):
                                          fps_processamento=fps_processamento)
         result = {"unidades": "coordenadas normalizadas [-1, 1]; tempo em segundos",
                   "trajetorias": [asdict(t) for t in trajetorias]}
+        if metadata.get("detect_ball_actions", False):
+            metadata["phase"] = "ball_actions"
+            save_metadata(folder, metadata)
+            try:
+                detector = DetectorAcoesBola(dispositivo=dispositivo)
+                result["ball_actions"] = {"status": "completed",
+                                          "events": [asdict(a) for a in detector.processar(video_path)]}
+            except Exception:
+                logger.exception("Falha na detecção BAS da submissão %s", metadata["id"])
+                result["ball_actions"] = {"status": "failed",
+                                          "error": "Não foi possível detectar ações da bola."}
+        else:
+            result["ball_actions"] = {"status": "not_requested"}
         (folder / "trajectories.json").write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
         metadata["status"] = "completed"
     except Exception:
@@ -134,6 +147,8 @@ def get_submission(submission_id: str):
                 "calibration_type": metadata["calibration_type"]}
     if "progress" in metadata:
         response["progress"] = metadata["progress"]
+    if "phase" in metadata:
+        response["phase"] = metadata["phase"]
     if metadata["status"] == "completed":
         response.update(json.loads((folder / "trajectories.json").read_text(encoding="utf-8")))
     elif metadata["status"] == "failed":
@@ -147,6 +162,7 @@ async def create_submission(
     video: Annotated[UploadFile, File()],
     calibration_type: Annotated[Literal["field", "camera"], Form()],
     processing_fps: Annotated[int, Form()] = 30,
+    detect_ball_actions: Annotated[bool, Form()] = False,
     field_data: Annotated[str | None, Form()] = None,
     camera: Annotated[UploadFile | None, File()] = None,
 ):
@@ -189,6 +205,7 @@ async def create_submission(
                     "video_file": "video" + suffix, "video_size_bytes": size,
                     "calibration_type": calibration_type,
                     "processing_fps": processing_fps,
+                    "detect_ball_actions": detect_ball_actions,
                     "field_data": field.model_dump(exclude_none=True) if field else None,
                     "camera_file": "camera.yaml" if camera else None, "status": "received"}
         (staging / "submission.json").write_text(json.dumps(metadata, ensure_ascii=False, indent=2), encoding="utf-8")

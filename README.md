@@ -61,3 +61,17 @@ python -m pytest
 cd ../frontend
 npm run build
 ```
+
+### Detecção de ações da bola
+
+Na calibração, selecione **Detectar ações da bola** para processar o vídeo com o
+checkpoint BAS incluído no wheel `hattrick-ai` 0.1.7. A análise de ações ocorre
+após as trajetórias e pode demorar bastante. Na primeira execução, o torchvision
+precisa baixar os pesos MViT pré-treinados; GPU CUDA é recomendada. Configure
+`HATTRICK_DEVICE=cpu` para processar em CPU. Os instantes são relativos ao trecho
+enviado e os eventos são estimativas; a confiança não identifica o jogador.
+
+A API aceita o campo de formulário opcional `detect_ball_actions` (padrão
+`false`). O resultado inclui `ball_actions` com estado `completed` e eventos,
+`failed` e mensagem, ou `not_requested`. Uma falha do BAS preserva as trajetórias.
+Submissões antigas podem não incluir esse campo. O processamento atual é offline.

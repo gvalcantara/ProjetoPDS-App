@@ -76,7 +76,8 @@ def test_processes_submission_and_exposes_trajectories(client, tmp_path, monkeyp
             assert dimensions == (100, 80)
             return SimpleNamespace(salvar=lambda path: path.write_text('calibration'))
     class Extractor:
-        def __init__(self, camera, dispositivo):
+        def __init__(self, camera, dispositivo, confianca):
+            assert confianca == 0.6
             assert dispositivo == '0'
             assert camera.read_text() in ('calibration', 'camera')
         def processar(self, video, ao_processar_quadro, fps_processamento):
@@ -119,3 +120,85 @@ def test_processing_failure_and_unknown_submission(client, monkeypatch):
     assert result['status'] == 'failed'
     assert result['error']
     assert client.get('/api/submissions/invalid').status_code == 404
+
+
+@pytest.mark.parametrize('bas_fails', [False, True])
+def test_optional_ball_actions_preserve_trajectories(client, tmp_path, monkeypatch, bas_fails):
+    monkeypatch.setattr(main, 'process_submission', real_process_submission)
+
+    class Video:
+        def __init__(self, path): pass
+        def __enter__(self): return self
+        def __exit__(self, *args): pass
+        def metadados(self): return SimpleNamespace(largura=100, altura=80, total_quadros=1, fps=30)
+
+    class Extractor:
+        def __init__(self, camera, dispositivo, confianca): pass
+        def processar(self, video, ao_processar_quadro, fps_processamento):
+            ao_processar_quadro(0, [], [])
+            return [Trajetoria(7, [Posicao(0.0, .5, -.5)])]
+
+    class Detector:
+        def __init__(self, dispositivo):
+            assert dispositivo == '0'
+        def processar(self, video):
+            if bas_fails:
+                raise RuntimeError('BAS failed')
+            from hattrick_ai import AcaoBola
+            return [AcaoBola(1.25, 'Pass', .8)]
+
+    monkeypatch.setattr(main, 'LeitorVideo', Video)
+    monkeypatch.setattr(main, 'ExtratorTrajetorias', Extractor)
+    monkeypatch.setattr(main, 'DetectorAcoesBola', Detector)
+    response = client.post('/api/submissions', data={'calibration_type': 'camera', 'detect_ball_actions': 'true'},
+                           files={'video': ('match.mp4', b'video'), 'camera': ('camera.yaml', b'camera')})
+    result = client.get('/api/submissions/' + response.json()['id']).json()
+    assert result['status'] == 'completed'
+    assert len(result['trajetorias']) == 1
+    if bas_fails:
+        assert result['ball_actions']['status'] == 'failed'
+        assert 'events' not in result['ball_actions']
+    else:
+        assert result['ball_actions'] == {'status': 'completed', 'events': [
+            {'instante': 1.25, 'rotulo': 'Pass', 'confianca': .8}]}
+
+
+@pytest.mark.parametrize('bas_fails', [False, True])
+def test_bas_processing_direct(tmp_path, monkeypatch, bas_fails):
+    folder = tmp_path / 'sample'
+    folder.mkdir()
+    (folder / 'video.mp4').write_bytes(b'video')
+    (folder / 'camera.yaml').write_text('camera')
+    main.save_metadata(folder, {'id': 'sample', 'status': 'received', 'video_file': 'video.mp4',
+                                'calibration_type': 'camera', 'detect_ball_actions': True})
+
+    class Video:
+        def __init__(self, path): pass
+        def __enter__(self): return self
+        def __exit__(self, *args): pass
+        def metadados(self): return SimpleNamespace(largura=100, altura=80, total_quadros=1, fps=30)
+
+    class Extractor:
+        def __init__(self, camera, dispositivo, confianca): pass
+        def processar(self, video, ao_processar_quadro, fps_processamento):
+            ao_processar_quadro(0, [], [])
+            return [Trajetoria(7, [Posicao(0.0, .5, -.5)])]
+
+    class Detector:
+        def __init__(self, dispositivo): pass
+        def processar(self, video):
+            if bas_fails: raise RuntimeError('failure')
+            from hattrick_ai import AcaoBola
+            return [AcaoBola(1.25, 'Pass', .8)]
+
+    monkeypatch.setattr(main, 'LeitorVideo', Video)
+    monkeypatch.setattr(main, 'ExtratorTrajetorias', Extractor)
+    monkeypatch.setattr(main, 'DetectorAcoesBola', Detector)
+    real_process_submission(folder)
+    metadata = json.loads((folder / 'submission.json').read_text())
+    result = json.loads((folder / 'trajectories.json').read_text())
+    assert metadata['status'] == 'completed'
+    assert result['trajetorias'][0]['id_rastreamento'] == 7
+    assert result['ball_actions']['status'] == ('failed' if bas_fails else 'completed')
+    if not bas_fails:
+        assert result['ball_actions']['events'][0] == {'instante': 1.25, 'rotulo': 'Pass', 'confianca': .8}
