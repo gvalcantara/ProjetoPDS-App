@@ -71,48 +71,51 @@ def process_submission(folder: Path):
         metadata["status"] = "processing"
         save_metadata(folder, metadata)
         video_path = folder / metadata["video_file"]
-        camera_path = folder / "camera.yaml"
-        with LeitorVideo(video_path) as video:
-            info = video.metadados()
-        if metadata["calibration_type"] == "field":
-            field = metadata["field_data"]
-            if (field["width"], field["height"]) != (info.largura, info.altura):
-                raise ValueError("A resolução das marcações não corresponde à do vídeo.")
-            calibrador = CalibradorCampo()
-            marks = calibrador.conectar_linhas(field["marks"])
-            calibrador.calibrar(marks, (info.largura, info.altura)).salvar(camera_path)
-            metadata["camera_file"] = "camera.yaml"
         dispositivo = os.environ.get("HATTRICK_DEVICE") or None
-        extrator = ExtratorTrajetorias(camera_path, dispositivo=dispositivo, confianca=0.6)
-        inicio = time.monotonic()
-        ultima_atualizacao = inicio
-        quadros = 0
-        fps_processamento = metadata.get("processing_fps", 30)
-        fps_efetivo = min(fps_processamento, info.fps)
-        total = math.floor((info.total_quadros - 1) * fps_efetivo / info.fps + 1e-9) + 1 if info.total_quadros > 0 else None
-        metadata["progress"] = {"frames_processed": 0, "total_frames": total,
-                                "fps": None, "estimated_seconds_remaining": None}
-        save_metadata(folder, metadata)
-
-        def atualizar_progresso(instante, rastreamentos, posicoes):
-            nonlocal quadros, ultima_atualizacao
-            quadros += 1
-            agora = time.monotonic()
-            if agora - ultima_atualizacao < 2 and quadros != total:
-                return
-            decorrido = agora - inicio
-            fps = quadros / decorrido if decorrido > 0 else None
-            restante = max(0, total - quadros) / fps if total and fps else None
-            metadata["progress"] = {"frames_processed": quadros, "total_frames": total,
-                                    "fps": fps, "estimated_seconds_remaining": restante}
+        positions_requested = metadata.get("generate_positions", True)
+        result = {"positions_requested": positions_requested}
+        if positions_requested:
+            camera_path = folder / "camera.yaml"
+            with LeitorVideo(video_path) as video:
+                info = video.metadados()
+            if metadata["calibration_type"] == "field":
+                field = metadata["field_data"]
+                if (field["width"], field["height"]) != (info.largura, info.altura):
+                    raise ValueError("A resolução das marcações não corresponde à do vídeo.")
+                calibrador = CalibradorCampo()
+                marks = calibrador.conectar_linhas(field["marks"])
+                calibrador.calibrar(marks, (info.largura, info.altura)).salvar(camera_path)
+                metadata["camera_file"] = "camera.yaml"
+            extrator = ExtratorTrajetorias(camera_path, dispositivo=dispositivo, confianca=0.6)
+            inicio = time.monotonic()
+            ultima_atualizacao = inicio
+            quadros = 0
+            fps_processamento = metadata.get("processing_fps", 30)
+            fps_efetivo = min(fps_processamento, info.fps)
+            total = math.floor((info.total_quadros - 1) * fps_efetivo / info.fps + 1e-9) + 1 if info.total_quadros > 0 else None
+            metadata["progress"] = {"frames_processed": 0, "total_frames": total,
+                                    "fps": None, "estimated_seconds_remaining": None}
             save_metadata(folder, metadata)
-            ultima_atualizacao = agora
 
-        trajetorias = extrator.processar(video_path, ao_processar_quadro=atualizar_progresso,
-                                         fps_processamento=fps_processamento)
-        result = {"unidades": "coordenadas normalizadas [-1, 1]; tempo em segundos",
-                  "trajetorias": [asdict(t) for t in trajetorias]}
-        if metadata.get("detect_ball_actions", False):
+            def atualizar_progresso(instante, rastreamentos, posicoes):
+                nonlocal quadros, ultima_atualizacao
+                quadros += 1
+                agora = time.monotonic()
+                if agora - ultima_atualizacao < 2 and quadros != total:
+                    return
+                decorrido = agora - inicio
+                fps = quadros / decorrido if decorrido > 0 else None
+                restante = max(0, total - quadros) / fps if total and fps else None
+                metadata["progress"] = {"frames_processed": quadros, "total_frames": total,
+                                        "fps": fps, "estimated_seconds_remaining": restante}
+                save_metadata(folder, metadata)
+                ultima_atualizacao = agora
+
+            trajetorias = extrator.processar(video_path, ao_processar_quadro=atualizar_progresso,
+                                             fps_processamento=fps_processamento)
+            result.update({"unidades": "coordenadas normalizadas [-1, 1]; tempo em segundos",
+                           "trajetorias": [asdict(t) for t in trajetorias]})
+        if metadata.get("detect_ball_actions", False) or not positions_requested:
             metadata["phase"] = "ball_actions"
             save_metadata(folder, metadata)
             try:
@@ -160,7 +163,8 @@ def get_submission(submission_id: str):
 async def create_submission(
     background_tasks: BackgroundTasks,
     video: Annotated[UploadFile, File()],
-    calibration_type: Annotated[Literal["field", "camera"], Form()],
+    calibration_type: Annotated[Literal["field", "camera"] | None, Form()] = None,
+    generate_positions: Annotated[bool, Form()] = True,
     processing_fps: Annotated[int, Form()] = 30,
     detect_ball_actions: Annotated[bool, Form()] = False,
     field_data: Annotated[str | None, Form()] = None,
@@ -172,14 +176,18 @@ async def create_submission(
     if suffix not in {".mp4", ".mov", ".webm", ".m4v"}:
         raise HTTPException(422, "Formato de vídeo não suportado.")
     field = None
-    if calibration_type == "field":
+    if not generate_positions:
+        if calibration_type is not None or field_data is not None or camera is not None:
+            raise HTTPException(422, "Não envie calibração quando as posições não forem solicitadas.")
+        detect_ball_actions = True
+    elif calibration_type == "field":
         if not field_data or camera is not None:
             raise HTTPException(422, "Informe as marcações do campo, sem arquivo de câmera.")
         try:
             field = FieldData.model_validate_json(field_data)
         except ValidationError as exc:
             raise HTTPException(422, "Marcações inválidas: " + str(exc)) from exc
-    elif not camera or field_data is not None or Path(camera.filename or "").suffix.lower() not in {".yaml", ".yml"}:
+    elif calibration_type != "camera" or not camera or field_data is not None or Path(camera.filename or "").suffix.lower() not in {".yaml", ".yml"}:
         raise HTTPException(422, "Informe um arquivo YAML de câmera, sem marcações de campo.")
 
     root = storage_root()
@@ -206,6 +214,7 @@ async def create_submission(
                     "calibration_type": calibration_type,
                     "processing_fps": processing_fps,
                     "detect_ball_actions": detect_ball_actions,
+                    "generate_positions": generate_positions,
                     "field_data": field.model_dump(exclude_none=True) if field else None,
                     "camera_file": "camera.yaml" if camera else None, "status": "received"}
         (staging / "submission.json").write_text(json.dumps(metadata, ensure_ascii=False, indent=2), encoding="utf-8")

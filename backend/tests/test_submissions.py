@@ -210,3 +210,33 @@ def test_bas_processing_direct(tmp_path, monkeypatch, bas_fails, device):
     assert result['ball_actions']['status'] == ('failed' if bas_fails else 'completed')
     if not bas_fails:
         assert result['ball_actions']['events'][0] == {'instante': 1.25, 'rotulo': 'Pass', 'confianca': .8}
+
+
+def test_bas_only_does_not_require_calibration_or_run_positions(client, monkeypatch):
+    monkeypatch.setattr(main, 'process_submission', real_process_submission)
+    def unexpected(*args, **kwargs):
+        raise AssertionError('Não deve inicializar a pipeline de posições')
+    class Detector:
+        def __init__(self, dispositivo): pass
+        def processar(self, video):
+            from hattrick_ai import AcaoBola
+            return [AcaoBola(1.5, 'Pass', 0.8)]
+    monkeypatch.setattr(main, 'LeitorVideo', unexpected)
+    monkeypatch.setattr(main, 'ExtratorTrajetorias', unexpected)
+    monkeypatch.setattr(main, 'DetectorAcoesBola', Detector)
+    response = client.post('/api/submissions', data={'generate_positions': 'false'},
+                           files={'video': ('match.mp4', b'video')})
+    assert response.status_code == 201
+    result = client.get('/api/submissions/' + response.json()['id']).json()
+    assert result['status'] == 'completed'
+    assert result['positions_requested'] is False
+    assert 'trajetorias' not in result
+    assert result['ball_actions'] == {'status': 'completed', 'events': [
+        {'instante': 1.5, 'rotulo': 'Pass', 'confianca': .8}]}
+
+
+def test_bas_only_rejects_unused_calibration(client):
+    response = client.post('/api/submissions',
+                           data={'generate_positions': 'false', 'calibration_type': 'camera'},
+                           files={'video': ('match.mp4', b'video'), 'camera': ('camera.yaml', b'camera')})
+    assert response.status_code == 422

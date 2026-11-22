@@ -1,11 +1,12 @@
-export async function sendSubmission(video: File, calibration: { type: 'field'; data: object } | { type: 'camera'; file: File }, processingFps: number, detectBallActions: boolean): Promise<string> {
+export async function sendSubmission(video: File, calibration: { type: 'field'; data: object } | { type: 'camera'; file: File } | null, processingFps: number, detectBallActions: boolean, generatePositions: boolean): Promise<string> {
   const form = new FormData()
   form.append('video', video)
-  form.append('calibration_type', calibration.type)
+  if (calibration) form.append('calibration_type', calibration.type)
+  form.append('generate_positions', String(generatePositions))
   form.append('processing_fps', String(processingFps))
   form.append('detect_ball_actions', String(detectBallActions))
-  if (calibration.type === 'field') form.append('field_data', JSON.stringify(calibration.data))
-  else form.append('camera', calibration.file)
+  if (calibration?.type === 'field') form.append('field_data', JSON.stringify(calibration.data))
+  else if (calibration?.type === 'camera') form.append('camera', calibration.file)
   const response = await fetch('/api/submissions', { method: 'POST', body: form })
   if (!response.ok) {
     let message = 'Não foi possível enviar os dados. Tente novamente.'
@@ -20,7 +21,7 @@ export type Position = { instante: number; x: number; y: number }
 export type Trajectory = { id_rastreamento: number; posicoes: Position[] }
 export type BallAction = { instante: number; rotulo: string; confianca: number }
 export type BallActions = { status: 'completed'; events: BallAction[] } | { status: 'failed'; error: string } | { status: 'not_requested' }
-export type Submission = { id: string; status: 'received' | 'processing' | 'completed' | 'failed'; trajetorias?: Trajectory[]; ball_actions?: BallActions; phase?: 'ball_actions'; error?: string; progress?: { frames_processed: number; total_frames: number | null; fps: number | null; estimated_seconds_remaining: number | null } }
+export type Submission = { id: string; status: 'received' | 'processing' | 'completed' | 'failed'; trajetorias?: Trajectory[]; positions_requested?: boolean; ball_actions?: BallActions; phase?: 'ball_actions'; error?: string; progress?: { frames_processed: number; total_frames: number | null; fps: number | null; estimated_seconds_remaining: number | null } }
 
 export async function getSubmission(id: string, signal: AbortSignal): Promise<Submission> {
   const response = await fetch(`/api/submissions/${encodeURIComponent(id)}`, { signal })

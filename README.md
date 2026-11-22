@@ -75,3 +75,11 @@ A API aceita o campo de formulário opcional `detect_ball_actions` (padrão
 `false`). O resultado inclui `ball_actions` com estado `completed` e eventos,
 `failed` e mensagem, ou `not_requested`. Uma falha do BAS preserva as trajetórias.
 Submissões antigas podem não incluir esse campo. O processamento atual é offline.
+
+### Análise somente de ações
+
+Desmarque **Gerar posições dos jogadores** para executar somente o BAS, sem
+calibração de campo. A API aceita `generate_positions=false`, dispensa
+`calibration_type` e ativa a detecção BAS automaticamente. Quando as posições são
+solicitadas (padrão para clientes antigos), a calibração continua obrigatória.
+Os instantes dos eventos são relativos ao trecho enviado.
