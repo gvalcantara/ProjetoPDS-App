@@ -82,7 +82,7 @@ def process_submission(folder: Path):
             marks = calibrador.conectar_linhas(field["marks"])
             calibrador.calibrar(marks, (info.largura, info.altura)).salvar(camera_path)
             metadata["camera_file"] = "camera.yaml"
-        dispositivo = os.environ.get("HATTRICK_DEVICE", "0")
+        dispositivo = os.environ.get("HATTRICK_DEVICE") or None
         extrator = ExtratorTrajetorias(camera_path, dispositivo=dispositivo, confianca=0.6)
         inicio = time.monotonic()
         ultima_atualizacao = inicio

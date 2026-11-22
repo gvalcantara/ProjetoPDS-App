@@ -46,7 +46,7 @@ A API oferece `POST /api/submissions` com `multipart/form-data`: `video`, `calib
 
 Consulte `GET /api/submissions/<id>` para obter o estado (`received`, `processing`, `completed` ou `failed`). Quando concluído, a resposta inclui `trajetorias`, com IDs e posições em coordenadas normalizadas e tempo em segundos; em caso de falha, inclui `error`. O resultado também é salvo em `storage/<id>/trajectories.json`. O processamento em segundo plano depende do processo da API: se ele for interrompido, trabalhos pendentes não são retomados automaticamente.
 
-A inferência usa a GPU 0 por padrão. Para usar CPU, configure `HATTRICK_DEVICE=cpu` antes de iniciar a API. A escolha do dispositivo exige reiniciar a API. Na NVIDIA GeForce MX130, o ambiente foi validado com PyTorch 2.7.1 e torchvision 0.22.1 para CUDA 11.8; instale-os no ambiente virtual antes das demais dependências:
+A inferência seleciona automaticamente CUDA quando disponível e CPU caso contrário. Para forçar CPU, configure `HATTRICK_DEVICE=cpu` antes de iniciar a API; para escolher uma GPU, use, por exemplo, `HATTRICK_DEVICE=0`. A escolha do dispositivo exige reiniciar a API. Na NVIDIA GeForce MX130, o ambiente foi validado com PyTorch 2.7.1 e torchvision 0.22.1 para CUDA 11.8; instale-os no ambiente virtual antes das demais dependências:
 
 ```bash
 pip install torch==2.7.1 torchvision==0.22.1 --index-url https://download.pytorch.org/whl/cu118
@@ -65,7 +65,7 @@ npm run build
 ### Detecção de ações da bola
 
 Na calibração, selecione **Detectar ações da bola** para processar o vídeo com o
-checkpoint BAS incluído no wheel `hattrick-ai` 0.1.7. A análise de ações ocorre
+checkpoint BAS incluído no wheel `hattrick-ai` 0.1.8. A análise de ações ocorre
 após as trajetórias e pode demorar bastante. Na primeira execução, o torchvision
 precisa baixar os pesos MViT pré-treinados; GPU CUDA é recomendada. Configure
 `HATTRICK_DEVICE=cpu` para processar em CPU. Os instantes são relativos ao trecho

@@ -13,6 +13,7 @@ real_process_submission = main.process_submission
 @pytest.fixture
 def client(tmp_path, monkeypatch):
     monkeypatch.setenv('HATTRICK_STORAGE', str(tmp_path))
+    monkeypatch.setenv('HATTRICK_DEVICE', '0')
     monkeypatch.setattr(main, 'process_submission', lambda folder: None)
     return TestClient(app)
 
@@ -164,7 +165,12 @@ def test_optional_ball_actions_preserve_trajectories(client, tmp_path, monkeypat
 
 
 @pytest.mark.parametrize('bas_fails', [False, True])
-def test_bas_processing_direct(tmp_path, monkeypatch, bas_fails):
+@pytest.mark.parametrize('device', [None, 'cpu'])
+def test_bas_processing_direct(tmp_path, monkeypatch, bas_fails, device):
+    if device is None:
+        monkeypatch.delenv('HATTRICK_DEVICE', raising=False)
+    else:
+        monkeypatch.setenv('HATTRICK_DEVICE', device)
     folder = tmp_path / 'sample'
     folder.mkdir()
     (folder / 'video.mp4').write_bytes(b'video')
@@ -179,13 +185,15 @@ def test_bas_processing_direct(tmp_path, monkeypatch, bas_fails):
         def metadados(self): return SimpleNamespace(largura=100, altura=80, total_quadros=1, fps=30)
 
     class Extractor:
-        def __init__(self, camera, dispositivo, confianca): pass
+        def __init__(self, camera, dispositivo, confianca):
+            assert dispositivo == device
         def processar(self, video, ao_processar_quadro, fps_processamento):
             ao_processar_quadro(0, [], [])
             return [Trajetoria(7, [Posicao(0.0, .5, -.5)])]
 
     class Detector:
-        def __init__(self, dispositivo): pass
+        def __init__(self, dispositivo):
+            assert dispositivo == device
         def processar(self, video):
             if bas_fails: raise RuntimeError('failure')
             from hattrick_ai import AcaoBola
