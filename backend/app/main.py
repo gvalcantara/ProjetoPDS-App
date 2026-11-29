@@ -11,7 +11,8 @@ from uuid import uuid4
 
 from fastapi import BackgroundTasks, FastAPI, File, Form, HTTPException, UploadFile
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, ValidationError, model_validator
-from hattrick_ai import CalibradorCampo, DetectorAcoesBola, ExtratorTrajetorias, LeitorVideo
+from hattrick_ai import CalibradorCampo, ExtratorTrajetorias, LeitorVideo
+from hattrick_ai.ball_actions import DetectorAcoesBola
 
 
 class FieldMarks(BaseModel):
