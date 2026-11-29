@@ -5,9 +5,13 @@ import logging
 import math
 import time
 from dataclasses import asdict
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Annotated, Literal
 from uuid import uuid4
+
+from fastapi.responses import FileResponse
+from . import database
 
 from fastapi import BackgroundTasks, FastAPI, File, Form, HTTPException, UploadFile
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, ValidationError, model_validator
@@ -61,6 +65,7 @@ def health():
 
 
 def save_metadata(folder: Path, metadata: dict):
+    database.save_metadata(folder, metadata)
     temporary = folder / "submission.json.tmp"
     temporary.write_text(json.dumps(metadata, ensure_ascii=False, indent=2), encoding="utf-8")
     temporary.replace(folder / "submission.json")
@@ -79,6 +84,7 @@ def process_submission(folder: Path):
             camera_path = folder / "camera.yaml"
             with LeitorVideo(video_path) as video:
                 info = video.metadados()
+            metadata["video_metadata"] = {"width": info.largura, "height": info.altura, "fps": info.fps, "total_frames": info.total_quadros}
             if metadata["calibration_type"] == "field":
                 field = metadata["field_data"]
                 if (field["width"], field["height"]) != (info.largura, info.altura):
@@ -130,8 +136,9 @@ def process_submission(folder: Path):
                                           "error": "Não foi possível detectar ações da bola."}
         else:
             result["ball_actions"] = {"status": "not_requested"}
-        (folder / "trajectories.json").write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
         metadata["status"] = "completed"
+        database.save_result(folder, metadata, result)
+        (folder / "trajectories.json").write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
     except Exception:
         logger.exception("Falha ao processar submissão %s", metadata["id"])
         metadata["status"] = "failed"
@@ -139,26 +146,85 @@ def process_submission(folder: Path):
     save_metadata(folder, metadata)
 
 
+@app.get("/api/submissions")
+def list_submissions():
+    return database.list_submissions(storage_root())
+
+
 @app.get("/api/submissions/{submission_id}")
 def get_submission(submission_id: str):
     if len(submission_id) != 32 or any(c not in "0123456789abcdef" for c in submission_id):
         raise HTTPException(404, "Submissão não encontrada.")
-    folder = storage_root() / submission_id
-    try:
-        metadata = json.loads((folder / "submission.json").read_text(encoding="utf-8"))
-    except FileNotFoundError as exc:
-        raise HTTPException(404, "Submissão não encontrada.") from exc
+    root = storage_root()
+    record = database.load(root, submission_id)
+    if record is None:
+        folder = root / submission_id
+        try:
+            metadata = json.loads((folder / "submission.json").read_text(encoding="utf-8"))
+        except FileNotFoundError as exc:
+            raise HTTPException(404, "Submissão não encontrada.") from exc
+        database.save_metadata(folder, metadata)
+        result_path = folder / "trajectories.json"
+        if metadata["status"] == "completed" and result_path.exists():
+            database.save_result(folder, metadata, json.loads(result_path.read_text(encoding="utf-8")))
+        record = database.load(root, submission_id)
+    metadata, result, teams = record
     response = {"id": submission_id, "status": metadata["status"],
-                "calibration_type": metadata["calibration_type"]}
-    if "progress" in metadata:
-        response["progress"] = metadata["progress"]
-    if "phase" in metadata:
-        response["phase"] = metadata["phase"]
-    if metadata["status"] == "completed":
-        response.update(json.loads((folder / "trajectories.json").read_text(encoding="utf-8")))
+                "calibration_type": metadata.get("calibration_type"), "teams": teams}
+    for key in ("progress", "phase", "field_data", "video_metadata", "video_filename", "created_at"):
+        if key in metadata:
+            response[key] = metadata[key]
+    if metadata["status"] == "completed" and result is not None:
+        response.update(result)
     elif metadata["status"] == "failed":
-        response["error"] = metadata["error"]
+        response["error"] = metadata.get("error", "Não foi possível processar o vídeo.")
     return response
+
+
+class TeamData(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    team: Literal[0, 1]
+    name: str | None = Field(default=None, max_length=100)
+    color: str | None = Field(default=None, pattern=r"^#[0-9a-fA-F]{6}$")
+    score: StrictInt | None = Field(default=None, ge=0, le=999)
+
+
+class TeamsUpdate(BaseModel):
+    teams: list[TeamData] = Field(min_length=2, max_length=2)
+
+    @model_validator(mode="after")
+    def validate_teams(self):
+        if {t.team for t in self.teams} != {0, 1}:
+            raise ValueError("Informe os dois times uma vez cada.")
+        return self
+
+
+@app.put("/api/submissions/{submission_id}/teams")
+def put_teams(submission_id: str, payload: TeamsUpdate):
+    get_submission(submission_id)
+    database.update_teams(storage_root(), submission_id, payload.teams)
+    return get_submission(submission_id)
+
+
+@app.get("/api/submissions/{submission_id}/video")
+def submission_video(submission_id: str):
+    get_submission(submission_id)
+    metadata, _, _ = database.load(storage_root(), submission_id)
+    path = storage_root() / submission_id / Path(metadata["video_file"]).name
+    if not path.is_file():
+        raise HTTPException(404, "Vídeo não encontrado.")
+    return FileResponse(path)
+
+
+@app.get("/api/submissions/{submission_id}/camera")
+def submission_camera(submission_id: str):
+    get_submission(submission_id)
+    with database.connect(storage_root()) as db:
+        row = db.execute("SELECT camera FROM submissions WHERE id=?", (submission_id,)).fetchone()
+    if row is None or row['camera'] is None:
+        raise HTTPException(404, "Calibração não encontrada.")
+    from fastapi.responses import Response
+    return Response(content=row['camera'], media_type="application/yaml")
 
 
 @app.post("/api/submissions", status_code=201)
@@ -211,7 +277,7 @@ async def create_submission(
             if not content or len(content) > 1024 * 1024:
                 raise HTTPException(422, "O arquivo de câmera deve ter entre 1 byte e 1 MiB.")
             (staging / "camera.yaml").write_bytes(content)
-        metadata = {"id": submission_id, "video_filename": Path(video.filename or '').name,
+        metadata = {"id": submission_id, "created_at": datetime.now(timezone.utc).isoformat(), "video_filename": Path(video.filename or '').name,
                     "video_file": "video" + suffix, "video_size_bytes": size,
                     "calibration_type": calibration_type,
                     "processing_fps": processing_fps,
@@ -221,6 +287,7 @@ async def create_submission(
                     "camera_file": "camera.yaml" if camera else None, "status": "received"}
         (staging / "submission.json").write_text(json.dumps(metadata, ensure_ascii=False, indent=2), encoding="utf-8")
         staging.rename(target)
+        database.save_metadata(target, metadata)
     except Exception:
         shutil.rmtree(staging, ignore_errors=True)
         raise

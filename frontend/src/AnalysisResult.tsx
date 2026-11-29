@@ -1,10 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
-import { getSubmission, type Position, type Submission, type Trajectory } from './services/submissions'
-
-function eventTime(seconds: number): string {
-  const total = Math.max(0, Math.floor(seconds))
-  return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`
-}
+import ActionTimeline from './ActionTimeline'
+import { getSubmission, saveTeams, type Team, type Position, type Submission, type Trajectory } from './services/submissions'
 
 function remainingTime(seconds: number): string {
   const minutes = Math.max(1, Math.ceil(seconds / 60))
@@ -25,16 +21,21 @@ function positionAt(trajectory: Trajectory, time: number): Position | undefined 
   return closest && Math.abs(closest.instante - time) <= 0.15 ? closest : undefined
 }
 
-export default function AnalysisResult({ id, videoUrl, onBack }: { id: string; videoUrl: string; onBack: () => void }) {
+export default function AnalysisResult({ id, videoUrl, onBack, backLabel = 'Voltar à calibração' }: { id: string; videoUrl: string; onBack: () => void; backLabel?: string }) {
   const [submission, setSubmission] = useState<Submission | null>(null)
   const [error, setError] = useState('')
   const [attempt, setAttempt] = useState(0)
   const [time, setTime] = useState(0)
+  const [duration, setDuration] = useState(0)
   const [teamColors, setTeamColors] = useState<Partial<Record<0 | 1, string>>>({})
+  const [teams, setTeams] = useState<Team[]>([{team: 0, name: null, color: null, score: null}, {team: 1, name: null, color: null, score: null}])
+  const [saveStatus, setSaveStatus] = useState('')
   const video = useRef<HTMLVideoElement>(null)
 
   useEffect(() => {
     setTeamColors({})
+    setDuration(0)
+    setTime(0)
     const controller = new AbortController()
     let timer: ReturnType<typeof setTimeout> | undefined
     async function poll() {
@@ -42,6 +43,7 @@ export default function AnalysisResult({ id, videoUrl, onBack }: { id: string; v
         const result = await getSubmission(id, controller.signal)
         if (controller.signal.aborted) return
         setSubmission(result)
+        if (result.teams) { setTeams(result.teams); setTeamColors(Object.fromEntries(result.teams.filter(t => t.color).map(t => [t.team, t.color!]))) }
         if (result.status === 'received' || result.status === 'processing') timer = setTimeout(poll, 2000)
       } catch (cause) {
         if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : 'Erro de conexão com o servidor.')
@@ -71,6 +73,22 @@ export default function AnalysisResult({ id, videoUrl, onBack }: { id: string; v
     return `#${rgb.map(value => value.toString(16).padStart(2, '0')).join('')}`
   }
 
+  async function persistTeams(event: React.FormEvent) {
+    event.preventDefault()
+    setSaveStatus('Salvando…')
+    try {
+      const updated = await saveTeams(id, teams.map(team => ({...team, color: teamColors[team.team] ?? team.color})))
+      setSubmission(updated)
+      if (updated.teams) setTeams(updated.teams)
+      setSaveStatus('Dados salvos.')
+    } catch (cause) { setSaveStatus(cause instanceof Error ? cause.message : 'Erro ao salvar.') }
+  }
+
+  function updateTeam(index: 0 | 1, values: Partial<Team>) {
+    setTeams(previous => previous.map(team => team.team === index ? {...team, ...values} : team))
+    setSaveStatus('')
+  }
+
   function playerStyle(team: 0 | 1 | null | undefined) {
     if (team == null) return {}
     const color = teamColor(team)
@@ -81,11 +99,11 @@ export default function AnalysisResult({ id, videoUrl, onBack }: { id: string; v
 
   return <main className="analysis-main">
     <div className="breadcrumb"><a href="#/">INÍCIO</a><span>/</span><span>ANÁLISE</span></div>
-    <div className="analysis-heading"><span className="section-kicker">ANÁLISE DA PARTIDA</span><h1>{submission?.status === 'completed' ? 'O jogo, de outro ângulo.' : 'Preparando sua análise.'}</h1><p>Identificador: {id}</p></div>
+    <div className="analysis-heading"><span className="section-kicker">ANÁLISE DA PARTIDA</span><h1>{submission?.status === 'completed' ? 'O jogo, de outro ângulo.' : 'Preparando sua análise.'}</h1><p>Identificador: {id} · <a href={`#/analise/${id}`}>Abrir esta análise novamente</a></p></div>
     {error ? <section className="analysis-message" role="alert"><p>{error}</p><button className="button outline" onClick={() => setAttempt(value => value + 1)}>Tentar novamente</button></section>
-      : submission?.status === 'failed' ? <section className="analysis-message" role="alert"><h2>Não foi possível processar o vídeo.</h2><p>{submission.error}</p><button className="button outline" onClick={onBack}>Voltar à calibração</button></section>
+      : submission?.status === 'failed' ? <section className="analysis-message" role="alert"><h2>Não foi possível processar o vídeo.</h2><p>{submission.error}</p><button className="button outline" onClick={onBack}>{backLabel}</button></section>
       : submission?.status !== 'completed' ? <section className="analysis-message" role="status"><span className="analysis-spinner" aria-hidden="true"/><h2>{submission?.phase === 'ball_actions' ? 'Detectando ações da bola' : submission?.status === 'processing' ? 'Processando o vídeo' : 'Aguardando processamento'}</h2>{submission?.phase === 'ball_actions' ? <><progress className="analysis-progress" aria-label="Detectando ações da bola"/><p>Trajetórias prontas. A detecção de ações pode demorar; mantenha esta página aberta.</p></> : submission?.progress ? <><p>{submission.progress.frames_processed.toLocaleString('pt-BR')} {submission.progress.total_frames ? `de ${submission.progress.total_frames.toLocaleString('pt-BR')} quadros` : 'quadros processados'}{submission.progress.fps != null && ` · ${submission.progress.fps.toFixed(1)} quadros/s`}</p>{submission.progress.total_frames != null ? <><div className="analysis-progress-label"><span>PROGRESSO</span><strong>{Math.min(100, Math.floor(submission.progress.frames_processed / submission.progress.total_frames * 100))}%</strong></div><progress className="analysis-progress" max={submission.progress.total_frames} value={Math.min(submission.progress.frames_processed, submission.progress.total_frames)} aria-label="Progresso do processamento"/></> : <progress className="analysis-progress" aria-label="Processamento em andamento"/>}<p>{submission.progress.estimated_seconds_remaining != null && submission.progress.frames_processed > 1 ? `Tempo restante estimado: ${remainingTime(submission.progress.estimated_seconds_remaining)}. A estimativa pode variar.` : submission.progress.total_frames == null ? 'Estimativa indisponível: total de quadros desconhecido.' : 'Calculando a estimativa de tempo…'}</p></> : <><progress className="analysis-progress" aria-label="Preparando análise"/><p>Preparando a análise. Mantenha esta página aberta.</p></>}</section>
-      : <><div className="analysis-grid"><section className="analysis-panel"><div className="analysis-panel-heading"><span>VÍDEO DA PARTIDA</span><span>{time.toFixed(1)} S</span></div><video ref={video} className="analysis-video" src={videoUrl} controls playsInline preload="metadata" onTimeUpdate={event => setTime(event.currentTarget.currentTime)}>Seu navegador não suporta a reprodução deste vídeo.</video></section>
-        {submission.positions_requested !== false && <section className="analysis-panel field-result"><div className="analysis-panel-heading"><span>POSIÇÕES NO CAMPO</span><span>{positions.length} EM CAMPO</span></div><div className="pitch result-pitch" aria-label={`Campo com ${positions.length} jogadores no instante ${time.toFixed(1)} segundos`}><div className="pitch-mid"/><div className="pitch-circle"/><div className="box box-left"/><div className="box box-right"/><div className="goal goal-left"/><div className="goal goal-right"/>{positions.map(position => <span className="player yellow result-player" key={position.id} style={{left: `${(position.x + 1) * 50}%`, top: `${(position.y + 1) * 50}%`, ...playerStyle(position.team)}} title={`Jogador ${position.id}${position.team == null ? " · time indefinido" : ` · time ${position.team + 1}`}`}>{position.id}</span>)}</div><div className="team-colors" role="group" aria-label="Cores dos times no campo">{([0, 1] as const).map(team => <label key={team} className="team-color"><input type="color" value={teamColor(team)} onChange={event => setTeamColors(previous => ({...previous, [team]: event.target.value}))} aria-label={`Cor do time ${team + 1}`}/><span>Time {team + 1}</span></label>)}</div><p className="analysis-caption">Escolha as cores dos times para visualizá-los no campo. Jogadores sem time definido aparecem em amarelo.</p></section>}</div><section className="analysis-panel bas-results"><div className="analysis-panel-heading"><span>AÇÕES DA BOLA</span></div>{submission.ball_actions?.status === 'completed' ? submission.ball_actions.events.length ? <><p className="analysis-caption">Selecione uma ação para ver o momento no vídeo. As ações são estimativas do modelo.</p><ol className="bas-list">{submission.ball_actions.events.map((action, index) => <li key={`${action.instante}-${action.rotulo}-${index}`}><button type="button" onClick={() => { if (video.current) { video.current.currentTime = action.instante; video.current.focus() } }}><span>{eventTime(action.instante)}</span><strong>{action.rotulo}</strong><span>{Math.round(action.confianca * 100)}% confiança</span></button></li>)}</ol></> : <p>Nenhuma ação detectada neste trecho.</p> : submission.ball_actions?.status === 'failed' ? <p role="alert">{submission.ball_actions.error}</p> : <p>A detecção de ações não foi solicitada para esta análise.</p>}</section><button className="text-action analysis-back" onClick={onBack}>← Voltar à calibração</button></>}
+      : <><div className="analysis-grid"><section className="analysis-panel"><div className="analysis-panel-heading"><span>VÍDEO DA PARTIDA</span><span>{time.toFixed(1)} S</span></div><video ref={video} className="analysis-video" src={videoUrl} controls playsInline preload="metadata" onTimeUpdate={event => setTime(event.currentTarget.currentTime)} onDurationChange={event => setDuration(event.currentTarget.duration)}>Seu navegador não suporta a reprodução deste vídeo.</video></section>
+        {submission.positions_requested !== false && <section className="analysis-panel field-result"><div className="analysis-panel-heading"><span>POSIÇÕES NO CAMPO</span><span>{positions.length} EM CAMPO</span></div><div className="pitch result-pitch" aria-label={`Campo com ${positions.length} jogadores no instante ${time.toFixed(1)} segundos`}><div className="pitch-mid"/><div className="pitch-circle"/><div className="box box-left"/><div className="box box-right"/><div className="goal goal-left"/><div className="goal goal-right"/>{positions.map(position => <span className="player yellow result-player" key={position.id} style={{left: `${(position.x + 1) * 50}%`, top: `${(position.y + 1) * 50}%`, ...playerStyle(position.team)}} title={`Jogador ${position.id}${position.team == null ? " · time indefinido" : ` · time ${position.team + 1}`}`}>{position.id}</span>)}</div><div className="team-colors" role="group" aria-label="Cores dos times no campo">{([0, 1] as const).map(team => <label key={team} className="team-color"><input type="color" value={teamColor(team)} onChange={event => { setTeamColors(previous => ({...previous, [team]: event.target.value})); updateTeam(team, {color: event.target.value}) }} aria-label={`Cor do time ${team + 1}`}/><span>Time {team + 1}</span></label>)}</div><p className="analysis-caption">Escolha as cores dos times para visualizá-los no campo. Jogadores sem time definido aparecem em amarelo.</p></section>}</div><ActionTimeline actions={submission.ball_actions} duration={Number.isFinite(duration) && duration > 0 ? duration : submission.video_metadata && submission.video_metadata.fps > 0 ? submission.video_metadata.total_frames / submission.video_metadata.fps : 0} time={time} onSeek={seconds => { if (video.current && Number.isFinite(seconds) && seconds >= 0) { video.current.currentTime = seconds; setTime(seconds); video.current.focus() } }}/><form className="analysis-panel match-details" onSubmit={persistTeams}><div className="analysis-panel-heading"><span>TIMES E PLACAR</span></div><p>Informe os dados conhecidos e salve para esta análise.</p><div className="match-teams">{teams.map(team => <fieldset key={team.team}><legend>Time {team.team + 1}</legend><label>Nome<input maxLength={100} value={team.name ?? ''} onChange={event => updateTeam(team.team, {name: event.target.value || null})} /></label><label>Cor<input type="color" value={teamColor(team.team)} onChange={event => { setTeamColors(previous => ({...previous, [team.team]: event.target.value})); updateTeam(team.team, {color: event.target.value}) }} /></label><label>Gols<input type="number" min="0" max="999" step="1" value={team.score ?? ''} onChange={event => updateTeam(team.team, {score: event.target.value === '' ? null : event.target.valueAsNumber})} /></label></fieldset>)}</div><button className="button primary" type="submit">Salvar times e placar</button><span role="status"> {saveStatus}</span></form><button className="text-action analysis-back" onClick={onBack}>← {backLabel}</button></>}
   </main>
 }

@@ -83,3 +83,9 @@ calibração de campo. A API aceita `generate_positions=false`, dispensa
 `calibration_type` e ativa a detecção BAS automaticamente. Quando as posições são
 solicitadas (padrão para clientes antigos), a calibração continua obrigatória.
 Os instantes dos eventos são relativos ao trecho enviado.
+
+### Banco de dados e recuperação
+
+As análises são registradas em `storage/hattrick.sqlite3` (ou no diretório indicado por `HATTRICK_STORAGE`). O banco guarda configurações e calibração da câmera, resultados de trajetórias e ações, cores estimadas e dados dos times. Os arquivos de vídeo continuam na pasta da submissão: faça backup do banco e das pastas juntos. Dados antigos em JSON são importados ao acessar a submissão.
+
+Acesse **Partidas** no menu para listar as análises salvas e abrir seus resultados. Na tela de resultado, informe nomes, cores e gols e clique em **Salvar times e placar**. Campos de nome e gols vazios representam dados desconhecidos. O link **Abrir esta análise novamente** permite salvar o endereço da análise para recuperar resultados e vídeo depois de reiniciar o aplicativo. Os instantes correspondem ao vídeo ou trecho enviado. A API também expõe `PUT /api/submissions/<id>/teams` e `GET /api/submissions/<id>/video`.

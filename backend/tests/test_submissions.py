@@ -104,6 +104,9 @@ def test_processes_submission_and_exposes_trajectories(client, tmp_path, monkeyp
     assert result['progress']['estimated_seconds_remaining'] == 0
     assert result['cores_times_rgb'] == {'0': [230, 20, 30], '1': [20, 40, 220]}
     assert result['trajetorias'] == [{'id_rastreamento': 7, 'posicoes': [{'instante': 0.0, 'x': .5, 'y': -.5}], 'time': 0}]
+    assert client.get('/api/submissions/' + response.json()['id'] + '/camera').content == (b'calibration' if kind == 'field' else b'camera')
+    if kind == 'field':
+        assert result['field_data'] == field_data()
 
 
 def test_processing_failure_and_unknown_submission(client, monkeypatch):
@@ -243,3 +246,78 @@ def test_bas_only_rejects_unused_calibration(client):
                            data={'generate_positions': 'false', 'calibration_type': 'camera'},
                            files={'video': ('match.mp4', b'video'), 'camera': ('camera.yaml', b'camera')})
     assert response.status_code == 422
+
+
+def test_database_persists_camera_teams_and_results(client, tmp_path, monkeypatch):
+    from app import database
+    monkeypatch.setattr(main, 'process_submission', real_process_submission)
+    class Video:
+        def __init__(self, path): pass
+        def __enter__(self): return self
+        def __exit__(self, *args): pass
+        def metadados(self): return SimpleNamespace(largura=100, altura=80, total_quadros=1, fps=30)
+    class Extractor:
+        def __init__(self, *args, **kwargs): self.cores_times = {0: (10, 20, 30)}
+        def processar(self, *args, **kwargs): return [Trajetoria(7, [Posicao(1.0, .2, .3)], time=0)]
+    class Detector:
+        def __init__(self, *args, **kwargs): pass
+        def processar(self, path):
+            from hattrick_ai.ball_actions import AcaoBola
+            return [AcaoBola(1.25, 'Pass', .8)]
+    monkeypatch.setattr(main, 'LeitorVideo', Video)
+    monkeypatch.setattr(main, 'ExtratorTrajetorias', Extractor)
+    monkeypatch.setattr(main, 'DetectorAcoesBola', Detector)
+    response = client.post('/api/submissions', data={'calibration_type': 'camera', 'detect_ball_actions': 'true'}, files={'video': ('match.mp4', b'video'), 'camera': ('camera.yaml', b'camera')})
+    identifier = response.json()['id']
+    payload = {'teams': [{'team': 0, 'name': 'Azul', 'color': '#123456', 'score': 0}, {'team': 1, 'name': 'Verde', 'color': None, 'score': None}]}
+    assert client.put(f'/api/submissions/{identifier}/teams', json=payload).status_code == 200
+    (tmp_path / identifier / 'submission.json').unlink()
+    (tmp_path / identifier / 'trajectories.json').unlink()
+    recovered = client.get(f'/api/submissions/{identifier}').json()
+    assert recovered['teams'] == payload['teams']
+    assert recovered['trajetorias'][0]['posicoes'][0] == {'instante': 1.0, 'x': .2, 'y': .3}
+    assert recovered['cores_times_rgb'] == {'0': [10, 20, 30]}
+    assert recovered['ball_actions']['events'][0]['rotulo'] == 'Pass'
+    assert client.get(f'/api/submissions/{identifier}/video').content == b'video'
+    with database.connect(tmp_path) as db:
+        row = db.execute('SELECT camera,metadata FROM submissions WHERE id=?', (identifier,)).fetchone()
+        assert row['camera'] == b'camera'
+        assert json.loads(row['metadata'])['video_metadata']['width'] == 100
+        assert db.execute('SELECT count(*) FROM positions').fetchone()[0] == 1
+    payload['teams'][0]['score'] = -1
+    assert client.put(f'/api/submissions/{identifier}/teams', json=payload).status_code == 422
+
+
+def test_legacy_submission_is_imported(client, tmp_path):
+    identifier = 'a' * 32
+    folder = tmp_path / identifier
+    folder.mkdir()
+    (folder / 'camera.yaml').write_bytes(b'legacy camera')
+    (folder / 'submission.json').write_text(json.dumps({'id': identifier, 'status': 'completed', 'calibration_type': 'camera', 'video_file': 'video.mp4'}))
+    (folder / 'trajectories.json').write_text(json.dumps({'positions_requested': True, 'trajetorias': [{'id_rastreamento': 2, 'time': None, 'posicoes': [{'instante': 0, 'x': 1, 'y': 2}]}]}))
+    result = client.get(f'/api/submissions/{identifier}').json()
+    assert result['trajetorias'][0]['posicoes'][0]['y'] == 2
+    (folder / 'submission.json').unlink()
+    assert client.get(f'/api/submissions/{identifier}').json()['status'] == 'completed'
+
+
+def test_list_submissions_returns_compact_summaries(client, tmp_path):
+    assert client.get('/api/submissions').json() == []
+    older = client.post('/api/submissions', data={'calibration_type': 'camera'}, files={'video': ('old.mp4', b'video'), 'camera': ('camera.yaml', b'camera')}).json()['id']
+    newer = client.post('/api/submissions', data={'calibration_type': 'camera'}, files={'video': ('new.mp4', b'video'), 'camera': ('camera.yaml', b'camera')}).json()['id']
+    from app import database
+    for identifier, timestamp, status in [(older, '2026-01-01T00:00:00+00:00', 'failed'), (newer, '2026-01-02T00:00:00+00:00', 'completed')]:
+        metadata, _, _ = database.load(tmp_path, identifier)
+        metadata.update(created_at=timestamp, status=status)
+        database.save_metadata(tmp_path / identifier, metadata)
+    payload = {'teams': [{'team': 0, 'name': 'Azul', 'color': '#123456', 'score': 0}, {'team': 1, 'name': 'Verde', 'color': None, 'score': 2}]}
+    assert client.put(f'/api/submissions/{newer}/teams', json=payload).status_code == 200
+    response = client.get('/api/submissions')
+    assert response.status_code == 200
+    matches = response.json()
+    assert [match['id'] for match in matches] == [newer, older]
+    assert matches[0]['status'] == 'completed'
+    assert matches[0]['video_filename'] == 'new.mp4'
+    assert matches[0]['teams'] == payload['teams']
+    assert matches[1]['status'] == 'failed'
+    assert 'trajetorias' not in matches[0]

@@ -21,10 +21,31 @@ export type Position = { instante: number; x: number; y: number }
 export type Trajectory = { id_rastreamento: number; posicoes: Position[]; time?: 0 | 1 | null }
 export type BallAction = { instante: number; rotulo: string; confianca: number }
 export type BallActions = { status: 'completed'; events: BallAction[] } | { status: 'failed'; error: string } | { status: 'not_requested' }
-export type Submission = { id: string; status: 'received' | 'processing' | 'completed' | 'failed'; trajetorias?: Trajectory[]; cores_times_rgb?: Record<string, [number, number, number]>; positions_requested?: boolean; ball_actions?: BallActions; phase?: 'ball_actions'; error?: string; progress?: { frames_processed: number; total_frames: number | null; fps: number | null; estimated_seconds_remaining: number | null } }
+export type Team = { team: 0 | 1; name: string | null; color: string | null; score: number | null }
+export type Submission = { video_metadata?: { fps: number; total_frames: number }; teams?: Team[]; id: string; status: 'received' | 'processing' | 'completed' | 'failed'; trajetorias?: Trajectory[]; cores_times_rgb?: Record<string, [number, number, number]>; positions_requested?: boolean; ball_actions?: BallActions; phase?: 'ball_actions'; error?: string; progress?: { frames_processed: number; total_frames: number | null; fps: number | null; estimated_seconds_remaining: number | null } }
 
 export async function getSubmission(id: string, signal: AbortSignal): Promise<Submission> {
   const response = await fetch(`/api/submissions/${encodeURIComponent(id)}`, { signal })
   if (!response.ok) throw new Error('Não foi possível consultar o processamento. Tente novamente.')
   return response.json() as Promise<Submission>
+}
+
+export async function saveTeams(id: string, teams: Team[]): Promise<Submission> {
+  const response = await fetch(`/api/submissions/${encodeURIComponent(id)}/teams`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ teams }) })
+  if (!response.ok) throw new Error('Não foi possível salvar os dados dos times.')
+  return response.json() as Promise<Submission>
+}
+
+export type SubmissionSummary = {
+  id: string
+  status: Submission['status']
+  created_at: string | null
+  video_filename: string | null
+  teams: Team[]
+}
+
+export async function listSubmissions(signal: AbortSignal): Promise<SubmissionSummary[]> {
+  const response = await fetch('/api/submissions', { signal })
+  if (!response.ok) throw new Error('Não foi possível carregar as partidas.')
+  return response.json() as Promise<SubmissionSummary[]>
 }
