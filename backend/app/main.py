@@ -111,6 +111,7 @@ def process_submission(folder: Path):
         trajetorias = extrator.processar(video_path, ao_processar_quadro=atualizar_progresso,
                                          fps_processamento=fps_processamento)
         result = {"unidades": "coordenadas normalizadas [-1, 1]; tempo em segundos",
+                  "cores_times_rgb": extrator.cores_times,
                   "trajetorias": [asdict(t) for t in trajetorias]}
         (folder / "trajectories.json").write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
         metadata["status"] = "completed"

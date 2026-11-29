@@ -76,15 +76,17 @@ def test_processes_submission_and_exposes_trajectories(client, tmp_path, monkeyp
             assert dimensions == (100, 80)
             return SimpleNamespace(salvar=lambda path: path.write_text('calibration'))
     class Extractor:
-        def __init__(self, camera, dispositivo):
+        def __init__(self, camera, dispositivo, confianca):
             assert dispositivo == '0'
+            assert confianca == .6
             assert camera.read_text() in ('calibration', 'camera')
+            self.cores_times = {0: (230, 20, 30), 1: (20, 40, 220)}
         def processar(self, video, ao_processar_quadro, fps_processamento):
             assert video.read_bytes() == b'video'
             assert fps_processamento == 30
             ao_processar_quadro(0, [], [])
             ao_processar_quadro(.2, [], [])
-            return [Trajetoria(7, [Posicao(0.0, .5, -.5)])]
+            return [Trajetoria(7, [Posicao(0.0, .5, -.5)], time=0)]
     monkeypatch.setattr(main, 'LeitorVideo', Video)
     monkeypatch.setattr(main, 'CalibradorCampo', Calibrator)
     monkeypatch.setattr(main, 'ExtratorTrajetorias', Extractor)
@@ -99,7 +101,8 @@ def test_processes_submission_and_exposes_trajectories(client, tmp_path, monkeyp
     assert result['progress']['frames_processed'] == 2
     assert result['progress']['total_frames'] == 2
     assert result['progress']['estimated_seconds_remaining'] == 0
-    assert result['trajetorias'] == [{'id_rastreamento': 7, 'posicoes': [{'instante': 0.0, 'x': .5, 'y': -.5}]}]
+    assert result['cores_times_rgb'] == {'0': [230, 20, 30], '1': [20, 40, 220]}
+    assert result['trajetorias'] == [{'id_rastreamento': 7, 'posicoes': [{'instante': 0.0, 'x': .5, 'y': -.5}], 'time': 0}]
 
 
 def test_processing_failure_and_unknown_submission(client, monkeypatch):
