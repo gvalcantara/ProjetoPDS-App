@@ -46,7 +46,7 @@ A API oferece `POST /api/submissions` com `multipart/form-data`: `video`, `calib
 
 Consulte `GET /api/submissions/<id>` para obter o estado (`received`, `processing`, `completed` ou `failed`). Quando concluído, a resposta inclui `trajetorias`, com IDs e posições em coordenadas normalizadas e tempo em segundos; em caso de falha, inclui `error`. O resultado também é salvo em `storage/<id>/trajectories.json`. O processamento em segundo plano depende do processo da API: se ele for interrompido, trabalhos pendentes não são retomados automaticamente.
 
-A inferência usa a GPU 0 por padrão. Para usar CPU, configure `HATTRICK_DEVICE=cpu` antes de iniciar a API. A escolha do dispositivo exige reiniciar a API. Na NVIDIA GeForce MX130, o ambiente foi validado com PyTorch 2.7.1 e torchvision 0.22.1 para CUDA 11.8; instale-os no ambiente virtual antes das demais dependências:
+A inferência seleciona automaticamente CUDA quando disponível e CPU caso contrário. Para forçar CPU, configure `HATTRICK_DEVICE=cpu` antes de iniciar a API; para escolher uma GPU, use, por exemplo, `HATTRICK_DEVICE=0`. A escolha do dispositivo exige reiniciar a API. Na NVIDIA GeForce MX130, o ambiente foi validado com PyTorch 2.7.1 e torchvision 0.22.1 para CUDA 11.8; instale-os no ambiente virtual antes das demais dependências:
 
 ```bash
 pip install torch==2.7.1 torchvision==0.22.1 --index-url https://download.pytorch.org/whl/cu118
@@ -61,3 +61,25 @@ python -m pytest
 cd ../frontend
 npm run build
 ```
+
+### Detecção de ações da bola
+
+Na calibração, selecione **Detectar ações da bola** para processar o vídeo com o
+checkpoint BAS incluído no wheel `hattrick-ai` 0.1.8. A análise de ações ocorre
+após as trajetórias e pode demorar bastante. Na primeira execução, o torchvision
+precisa baixar os pesos MViT pré-treinados; GPU CUDA é recomendada. Configure
+`HATTRICK_DEVICE=cpu` para processar em CPU. Os instantes são relativos ao trecho
+enviado e os eventos são estimativas; a confiança não identifica o jogador.
+
+A API aceita o campo de formulário opcional `detect_ball_actions` (padrão
+`false`). O resultado inclui `ball_actions` com estado `completed` e eventos,
+`failed` e mensagem, ou `not_requested`. Uma falha do BAS preserva as trajetórias.
+Submissões antigas podem não incluir esse campo. O processamento atual é offline.
+
+### Análise somente de ações
+
+Desmarque **Gerar posições dos jogadores** para executar somente o BAS, sem
+calibração de campo. A API aceita `generate_positions=false`, dispensa
+`calibration_type` e ativa a detecção BAS automaticamente. Quando as posições são
+solicitadas (padrão para clientes antigos), a calibração continua obrigatória.
+Os instantes dos eventos são relativos ao trecho enviado.

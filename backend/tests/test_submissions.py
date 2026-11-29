@@ -13,6 +13,7 @@ real_process_submission = main.process_submission
 @pytest.fixture
 def client(tmp_path, monkeypatch):
     monkeypatch.setenv('HATTRICK_STORAGE', str(tmp_path))
+    monkeypatch.setenv('HATTRICK_DEVICE', '0')
     monkeypatch.setattr(main, 'process_submission', lambda folder: None)
     return TestClient(app)
 
@@ -122,3 +123,122 @@ def test_processing_failure_and_unknown_submission(client, monkeypatch):
     assert result['status'] == 'failed'
     assert result['error']
     assert client.get('/api/submissions/invalid').status_code == 404
+
+
+@pytest.mark.parametrize('bas_fails', [False, True])
+def test_optional_ball_actions_preserve_trajectories(client, tmp_path, monkeypatch, bas_fails):
+    monkeypatch.setattr(main, 'process_submission', real_process_submission)
+
+    class Video:
+        def __init__(self, path): pass
+        def __enter__(self): return self
+        def __exit__(self, *args): pass
+        def metadados(self): return SimpleNamespace(largura=100, altura=80, total_quadros=1, fps=30)
+
+    class Extractor:
+        def __init__(self, camera, dispositivo, confianca): pass
+        def processar(self, video, ao_processar_quadro, fps_processamento):
+            ao_processar_quadro(0, [], [])
+            return [Trajetoria(7, [Posicao(0.0, .5, -.5)])]
+
+    class Detector:
+        def __init__(self, dispositivo):
+            assert dispositivo == '0'
+        def processar(self, video):
+            if bas_fails:
+                raise RuntimeError('BAS failed')
+            from hattrick_ai import AcaoBola
+            return [AcaoBola(1.25, 'Pass', .8)]
+
+    monkeypatch.setattr(main, 'LeitorVideo', Video)
+    monkeypatch.setattr(main, 'ExtratorTrajetorias', Extractor)
+    monkeypatch.setattr(main, 'DetectorAcoesBola', Detector)
+    response = client.post('/api/submissions', data={'calibration_type': 'camera', 'detect_ball_actions': 'true'},
+                           files={'video': ('match.mp4', b'video'), 'camera': ('camera.yaml', b'camera')})
+    result = client.get('/api/submissions/' + response.json()['id']).json()
+    assert result['status'] == 'completed'
+    assert len(result['trajetorias']) == 1
+    if bas_fails:
+        assert result['ball_actions']['status'] == 'failed'
+        assert 'events' not in result['ball_actions']
+    else:
+        assert result['ball_actions'] == {'status': 'completed', 'events': [
+            {'instante': 1.25, 'rotulo': 'Pass', 'confianca': .8}]}
+
+
+@pytest.mark.parametrize('bas_fails', [False, True])
+@pytest.mark.parametrize('device', [None, 'cpu'])
+def test_bas_processing_direct(tmp_path, monkeypatch, bas_fails, device):
+    if device is None:
+        monkeypatch.delenv('HATTRICK_DEVICE', raising=False)
+    else:
+        monkeypatch.setenv('HATTRICK_DEVICE', device)
+    folder = tmp_path / 'sample'
+    folder.mkdir()
+    (folder / 'video.mp4').write_bytes(b'video')
+    (folder / 'camera.yaml').write_text('camera')
+    main.save_metadata(folder, {'id': 'sample', 'status': 'received', 'video_file': 'video.mp4',
+                                'calibration_type': 'camera', 'detect_ball_actions': True})
+
+    class Video:
+        def __init__(self, path): pass
+        def __enter__(self): return self
+        def __exit__(self, *args): pass
+        def metadados(self): return SimpleNamespace(largura=100, altura=80, total_quadros=1, fps=30)
+
+    class Extractor:
+        def __init__(self, camera, dispositivo, confianca):
+            assert dispositivo == device
+        def processar(self, video, ao_processar_quadro, fps_processamento):
+            ao_processar_quadro(0, [], [])
+            return [Trajetoria(7, [Posicao(0.0, .5, -.5)])]
+
+    class Detector:
+        def __init__(self, dispositivo):
+            assert dispositivo == device
+        def processar(self, video):
+            if bas_fails: raise RuntimeError('failure')
+            from hattrick_ai import AcaoBola
+            return [AcaoBola(1.25, 'Pass', .8)]
+
+    monkeypatch.setattr(main, 'LeitorVideo', Video)
+    monkeypatch.setattr(main, 'ExtratorTrajetorias', Extractor)
+    monkeypatch.setattr(main, 'DetectorAcoesBola', Detector)
+    real_process_submission(folder)
+    metadata = json.loads((folder / 'submission.json').read_text())
+    result = json.loads((folder / 'trajectories.json').read_text())
+    assert metadata['status'] == 'completed'
+    assert result['trajetorias'][0]['id_rastreamento'] == 7
+    assert result['ball_actions']['status'] == ('failed' if bas_fails else 'completed')
+    if not bas_fails:
+        assert result['ball_actions']['events'][0] == {'instante': 1.25, 'rotulo': 'Pass', 'confianca': .8}
+
+
+def test_bas_only_does_not_require_calibration_or_run_positions(client, monkeypatch):
+    monkeypatch.setattr(main, 'process_submission', real_process_submission)
+    def unexpected(*args, **kwargs):
+        raise AssertionError('Não deve inicializar a pipeline de posições')
+    class Detector:
+        def __init__(self, dispositivo): pass
+        def processar(self, video):
+            from hattrick_ai import AcaoBola
+            return [AcaoBola(1.5, 'Pass', 0.8)]
+    monkeypatch.setattr(main, 'LeitorVideo', unexpected)
+    monkeypatch.setattr(main, 'ExtratorTrajetorias', unexpected)
+    monkeypatch.setattr(main, 'DetectorAcoesBola', Detector)
+    response = client.post('/api/submissions', data={'generate_positions': 'false'},
+                           files={'video': ('match.mp4', b'video')})
+    assert response.status_code == 201
+    result = client.get('/api/submissions/' + response.json()['id']).json()
+    assert result['status'] == 'completed'
+    assert result['positions_requested'] is False
+    assert 'trajetorias' not in result
+    assert result['ball_actions'] == {'status': 'completed', 'events': [
+        {'instante': 1.5, 'rotulo': 'Pass', 'confianca': .8}]}
+
+
+def test_bas_only_rejects_unused_calibration(client):
+    response = client.post('/api/submissions',
+                           data={'generate_positions': 'false', 'calibration_type': 'camera'},
+                           files={'video': ('match.mp4', b'video'), 'camera': ('camera.yaml', b'camera')})
+    assert response.status_code == 422
