@@ -136,7 +136,7 @@ def test_optional_ball_actions_preserve_trajectories(client, tmp_path, monkeypat
         def metadados(self): return SimpleNamespace(largura=100, altura=80, total_quadros=1, fps=30)
 
     class Extractor:
-        def __init__(self, camera, dispositivo, confianca): pass
+        def __init__(self, camera, dispositivo, confianca): self.cores_times = {}
         def processar(self, video, ao_processar_quadro, fps_processamento):
             ao_processar_quadro(0, [], [])
             return [Trajetoria(7, [Posicao(0.0, .5, -.5)])]
@@ -147,7 +147,7 @@ def test_optional_ball_actions_preserve_trajectories(client, tmp_path, monkeypat
         def processar(self, video):
             if bas_fails:
                 raise RuntimeError('BAS failed')
-            from hattrick_ai import AcaoBola
+            from hattrick_ai.ball_actions import AcaoBola
             return [AcaoBola(1.25, 'Pass', .8)]
 
     monkeypatch.setattr(main, 'LeitorVideo', Video)
@@ -189,6 +189,7 @@ def test_bas_processing_direct(tmp_path, monkeypatch, bas_fails, device):
     class Extractor:
         def __init__(self, camera, dispositivo, confianca):
             assert dispositivo == device
+            self.cores_times = {}
         def processar(self, video, ao_processar_quadro, fps_processamento):
             ao_processar_quadro(0, [], [])
             return [Trajetoria(7, [Posicao(0.0, .5, -.5)])]
@@ -198,7 +199,7 @@ def test_bas_processing_direct(tmp_path, monkeypatch, bas_fails, device):
             assert dispositivo == device
         def processar(self, video):
             if bas_fails: raise RuntimeError('failure')
-            from hattrick_ai import AcaoBola
+            from hattrick_ai.ball_actions import AcaoBola
             return [AcaoBola(1.25, 'Pass', .8)]
 
     monkeypatch.setattr(main, 'LeitorVideo', Video)
@@ -221,7 +222,7 @@ def test_bas_only_does_not_require_calibration_or_run_positions(client, monkeypa
     class Detector:
         def __init__(self, dispositivo): pass
         def processar(self, video):
-            from hattrick_ai import AcaoBola
+            from hattrick_ai.ball_actions import AcaoBola
             return [AcaoBola(1.5, 'Pass', 0.8)]
     monkeypatch.setattr(main, 'LeitorVideo', unexpected)
     monkeypatch.setattr(main, 'ExtratorTrajetorias', unexpected)
