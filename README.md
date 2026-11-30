@@ -46,7 +46,7 @@ A API oferece `POST /api/submissions` com `multipart/form-data`: `video`, `calib
 
 Consulte `GET /api/submissions/<id>` para obter o estado (`received`, `processing`, `completed` ou `failed`). Quando concluído, a resposta inclui `trajetorias`, com IDs e posições em coordenadas normalizadas e tempo em segundos; em caso de falha, inclui `error`. O resultado também é salvo em `storage/<id>/trajectories.json`. O processamento em segundo plano depende do processo da API: se ele for interrompido, trabalhos pendentes não são retomados automaticamente.
 
-A inferência usa a GPU 0 por padrão. Para usar CPU, configure `HATTRICK_DEVICE=cpu` antes de iniciar a API. A escolha do dispositivo exige reiniciar a API. Na NVIDIA GeForce MX130, o ambiente foi validado com PyTorch 2.7.1 e torchvision 0.22.1 para CUDA 11.8; instale-os no ambiente virtual antes das demais dependências:
+A inferência seleciona automaticamente CUDA quando disponível e CPU caso contrário. Para forçar CPU, configure `HATTRICK_DEVICE=cpu` antes de iniciar a API; para escolher uma GPU, use, por exemplo, `HATTRICK_DEVICE=0`. A escolha do dispositivo exige reiniciar a API. Na NVIDIA GeForce MX130, o ambiente foi validado com PyTorch 2.7.1 e torchvision 0.22.1 para CUDA 11.8; instale-os no ambiente virtual antes das demais dependências:
 
 ```bash
 pip install torch==2.7.1 torchvision==0.22.1 --index-url https://download.pytorch.org/whl/cu118
@@ -61,3 +61,39 @@ python -m pytest
 cd ../frontend
 npm run build
 ```
+
+### Detecção de ações da bola
+
+Na calibração, selecione **Detectar ações da bola** para processar o vídeo com o
+checkpoint BAS incluído no wheel `hattrick-ai` 0.1.8. A análise de ações ocorre
+após as trajetórias e pode demorar bastante. Na primeira execução, o torchvision
+precisa baixar os pesos MViT pré-treinados; GPU CUDA é recomendada. Configure
+`HATTRICK_DEVICE=cpu` para processar em CPU. Os instantes são relativos ao trecho
+enviado e os eventos são estimativas; a confiança não identifica o jogador.
+
+A API aceita o campo de formulário opcional `detect_ball_actions` (padrão
+`false`). O resultado inclui `ball_actions` com estado `completed` e eventos,
+`failed` e mensagem, ou `not_requested`. Uma falha do BAS preserva as trajetórias.
+Submissões antigas podem não incluir esse campo. O processamento atual é offline.
+
+### Análise somente de ações
+
+Desmarque **Gerar posições dos jogadores** para executar somente o BAS, sem
+calibração de campo. A API aceita `generate_positions=false`, dispensa
+`calibration_type` e ativa a detecção BAS automaticamente. Quando as posições são
+solicitadas (padrão para clientes antigos), a calibração continua obrigatória.
+Os instantes dos eventos são relativos ao trecho enviado.
+
+### Banco de dados e recuperação
+
+As análises são registradas em `storage/hattrick.sqlite3` (ou no diretório indicado por `HATTRICK_STORAGE`). O banco guarda configurações e calibração da câmera, resultados de trajetórias e ações, cores estimadas e dados dos times. Os arquivos de vídeo continuam na pasta da submissão: faça backup do banco e das pastas juntos. Dados antigos em JSON são importados ao acessar a submissão.
+
+Acesse **Partidas** no menu para listar as análises salvas e abrir seus resultados. Na tela de resultado, informe nomes, cores e gols e clique em **Salvar times e placar**. Campos de nome e gols vazios representam dados desconhecidos. O link **Abrir esta análise novamente** permite salvar o endereço da análise para recuperar resultados e vídeo depois de reiniciar o aplicativo. Os instantes correspondem ao vídeo ou trecho enviado. A API também expõe `PUT /api/submissions/<id>/teams` e `GET /api/submissions/<id>/video`.
+
+As análises de posições também armazenam as caixas delimitadoras detectadas na imagem em `bounding_boxes`, por ID de rastreamento e instante em segundos. Cada `caixa` contém `[x1, y1, x2, y2]` em pixels do vídeo processado, sem normalização; a resolução pode ser consultada em `video_metadata`. Caixas não estão disponíveis para análises anteriores que não as registraram; para obtê-las, reprocesse o vídeo. As gravações são feitas em lotes e caixas parciais são descartadas se o processamento falhar.
+
+Em **Partidas**, use **Reprocessar** ao lado de uma análise para executar novamente as opções originais com o vídeo e a calibração armazenados. Os novos resultados substituem os anteriores ao concluir; nomes, cores e placar dos times são preservados. Se o reprocessamento falhar, os resultados anteriores continuam disponíveis e a lista exibe a falha. O vídeo precisa continuar no armazenamento, e trabalhos interrompidos pelo encerramento da API não são retomados automaticamente.
+
+Para excluir uma partida, abra **Partidas**, selecione **Excluir** e confirme. O aplicativo remove os dados da análise e os arquivos associados, incluindo o vídeo. Análises em processamento não podem ser excluídas até terminarem.
+
+O envio pela interface é dividido em partes de até 4 MiB, com progresso e tentativas automáticas após falhas breves de conexão. O vídeo é gravado diretamente no armazenamento, evitando uma segunda cópia temporária completa no servidor. Se a página recarregar, abra Nova análise, selecione novamente o mesmo arquivo e escolha Retomar envio. O aplicativo confere os bytes já recebidos antes de continuar e preserva a calibração e as opções anteriores. O recorte no navegador continua sendo feito em tempo real; para trechos longos, prefira um arquivo já recortado.
