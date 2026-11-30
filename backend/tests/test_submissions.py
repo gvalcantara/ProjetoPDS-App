@@ -321,3 +321,224 @@ def test_list_submissions_returns_compact_summaries(client, tmp_path):
     assert matches[0]['teams'] == payload['teams']
     assert matches[1]['status'] == 'failed'
     assert 'trajetorias' not in matches[0]
+
+
+def test_bounding_boxes_are_saved_and_returned(client, tmp_path, monkeypatch):
+    from app import database
+    monkeypatch.setattr(main, 'process_submission', real_process_submission)
+    class Video:
+        def __init__(self, path): pass
+        def __enter__(self): return self
+        def __exit__(self, *args): pass
+        def metadados(self): return SimpleNamespace(largura=100, altura=80, total_quadros=2, fps=30)
+    class Extractor:
+        def __init__(self, *args, **kwargs): self.cores_times = {}
+        def processar(self, video, ao_processar_quadro, fps_processamento):
+            track = SimpleNamespace(id=7, deteccao=SimpleNamespace(caixa=(10.5, 11, 20, 30)))
+            ao_processar_quadro(0.0, [track], [])
+            track.deteccao.caixa = (12, 13, 22, 31)
+            ao_processar_quadro(.1, [track], [])
+            return [Trajetoria(7, [Posicao(0.0, .5, -.5), Posicao(.1, .6, -.4)])]
+    monkeypatch.setattr(main, 'LeitorVideo', Video)
+    monkeypatch.setattr(main, 'ExtratorTrajetorias', Extractor)
+    response = client.post('/api/submissions', data={'calibration_type': 'camera'}, files={'video': ('match.mp4', b'video'), 'camera': ('camera.yaml', b'camera')})
+    identifier = response.json()['id']
+    result = client.get(f'/api/submissions/{identifier}').json()
+    assert result['bounding_boxes'] == [
+        {'id_rastreamento': 7, 'instante': 0.0, 'caixa': [10.5, 11, 20, 30]},
+        {'id_rastreamento': 7, 'instante': .1, 'caixa': [12, 13, 22, 31]},
+    ]
+    with database.connect(tmp_path) as db:
+        assert db.execute('SELECT count(*) FROM bounding_boxes').fetchone()[0] == 2
+    assert client.get(f'/api/submissions/{identifier}').json()['bounding_boxes'] == result['bounding_boxes']
+
+
+def test_database_migrates_v1_bounding_boxes(tmp_path):
+    import sqlite3
+    from app import database
+    path = tmp_path / 'hattrick.sqlite3'
+    with sqlite3.connect(path) as db:
+        db.execute('CREATE TABLE submissions (id TEXT PRIMARY KEY, metadata TEXT NOT NULL, camera BLOB, result_info TEXT)')
+        db.execute('PRAGMA user_version = 1')
+        db.execute("INSERT INTO submissions(id,metadata) VALUES('old','{}')")
+    with database.connect(tmp_path) as db:
+        assert db.execute('PRAGMA user_version').fetchone()[0] == 3
+        assert db.execute("SELECT id FROM submissions").fetchone()['id'] == 'old'
+        assert db.execute('SELECT count(*) FROM bounding_boxes').fetchone()[0] == 0
+
+
+def test_bounding_boxes_are_cleared_on_processing_failure(tmp_path, monkeypatch):
+    from app import database
+    folder = tmp_path / 'sample'
+    folder.mkdir()
+    main.save_metadata(folder, {'id': 'sample', 'status': 'received', 'video_file': 'video.mp4', 'calibration_type': 'camera'})
+    class Video:
+        def __init__(self, path): pass
+        def __enter__(self): return self
+        def __exit__(self, *args): pass
+        def metadados(self): return SimpleNamespace(largura=100, altura=80, total_quadros=3000, fps=30)
+    class Extractor:
+        def __init__(self, *args, **kwargs): pass
+        def processar(self, video, ao_processar_quadro, fps_processamento):
+            track = SimpleNamespace(id=1, deteccao=SimpleNamespace(caixa=(1, 2, 3, 4)))
+            for i in range(2000):
+                ao_processar_quadro(i / 30, [track], [])
+            raise ValueError('failure')
+    monkeypatch.setattr(main, 'LeitorVideo', Video)
+    monkeypatch.setattr(main, 'ExtratorTrajetorias', Extractor)
+    real_process_submission(folder)
+    metadata, _, _ = database.load(tmp_path, 'sample')
+    assert metadata['status'] == 'failed'
+    with database.connect(tmp_path) as db:
+        assert db.execute('SELECT count(*) FROM bounding_boxes').fetchone()[0] == 0
+
+
+def test_reprocess_replaces_results_and_preserves_team_data(client, tmp_path, monkeypatch):
+    from app import database
+    class Video:
+        def __init__(self, path): pass
+        def __enter__(self): return self
+        def __exit__(self, *args): pass
+        def metadados(self): return SimpleNamespace(largura=100, altura=80, total_quadros=1, fps=30)
+    class Extractor:
+        def __init__(self, camera, **kwargs):
+            assert camera.read_text() == 'camera'
+            self.cores_times = {0: (10, 20, 30)}
+        def processar(self, video, ao_processar_quadro, fps_processamento):
+            track = SimpleNamespace(id=4, deteccao=SimpleNamespace(caixa=(2, 3, 4, 5)))
+            ao_processar_quadro(0, [track], [])
+            return [Trajetoria(4, [Posicao(0, .1, .2)], time=0)]
+    monkeypatch.setattr(main, 'LeitorVideo', Video)
+    monkeypatch.setattr(main, 'ExtratorTrajetorias', Extractor)
+    response = client.post('/api/submissions', data={'calibration_type': 'camera'}, files={'video': ('match.mp4', b'video'), 'camera': ('camera.yaml', b'camera')})
+    identifier = response.json()['id']
+    folder = tmp_path / identifier
+    metadata = database.get_metadata(tmp_path, identifier)
+    metadata['status'] = 'completed'
+    database.save_result(folder, metadata, {'positions_requested': True, 'trajetorias': [{'id_rastreamento': 9, 'time': None, 'posicoes': []}]})
+    teams = {'teams': [{'team': 0, 'name': 'Azul', 'color': '#123456', 'score': 2}, {'team': 1, 'name': 'Verde', 'color': None, 'score': 1}]}
+    client.put(f'/api/submissions/{identifier}/teams', json=teams)
+    assert client.post(f'/api/submissions/{identifier}/reprocess').status_code == 202
+    assert client.post(f'/api/submissions/{identifier}/reprocess').status_code == 409
+    (folder / 'submission.json').unlink()
+    (folder / 'camera.yaml').unlink()
+    real_process_submission(folder)
+    result = client.get(f'/api/submissions/{identifier}').json()
+    assert result['status'] == 'completed'
+    assert result['teams'] == teams['teams']
+    assert [t['id_rastreamento'] for t in result['trajetorias']] == [4]
+    assert result['bounding_boxes'] == [{'id_rastreamento': 4, 'instante': 0, 'caixa': [2, 3, 4, 5]}]
+
+
+def test_failed_reprocessing_preserves_previous_results(client, tmp_path, monkeypatch):
+    from app import database
+    response = client.post('/api/submissions', data={'calibration_type': 'camera'}, files={'video': ('match.mp4', b'video'), 'camera': ('camera.yaml', b'camera')})
+    identifier = response.json()['id']
+    folder = tmp_path / identifier
+    metadata = database.get_metadata(tmp_path, identifier)
+    metadata['status'] = 'completed'
+    database.save_bounding_boxes(tmp_path, identifier, [(1, 9, 0, 1, 2, 3, 4)])
+    database.save_result(folder, metadata, {'positions_requested': True, 'trajetorias': [{'id_rastreamento': 9, 'time': None, 'posicoes': []}]})
+    assert client.post(f'/api/submissions/{identifier}/reprocess').status_code == 202
+    class BrokenVideo:
+        def __init__(self, path): raise ValueError('failure')
+    monkeypatch.setattr(main, 'LeitorVideo', BrokenVideo)
+    real_process_submission(folder)
+    result = client.get(f'/api/submissions/{identifier}').json()
+    assert result['status'] == 'completed'
+    assert result['reprocessing_error']
+    assert result['trajetorias'][0]['id_rastreamento'] == 9
+    assert result['bounding_boxes'][0]['caixa'] == [1, 2, 3, 4]
+    assert client.get('/api/submissions').json()[0]['reprocessing_error']
+
+
+def test_reprocess_missing_video_is_rejected(client, tmp_path):
+    from app import database
+    identifier = client.post('/api/submissions', data={'generate_positions': 'false'}, files={'video': ('match.mp4', b'video')}).json()['id']
+    metadata = database.get_metadata(tmp_path, identifier)
+    metadata['status'] = 'completed'
+    database.save_metadata(tmp_path / identifier, metadata)
+    (tmp_path / identifier / metadata['video_file']).unlink()
+    assert client.post(f'/api/submissions/{identifier}/reprocess').status_code == 409
+    assert database.get_metadata(tmp_path, identifier)['status'] == 'completed'
+
+
+def test_delete_submission_removes_files_and_related_records(client, tmp_path):
+    from app import database
+    response = client.post('/api/submissions', data={'calibration_type': 'camera'}, files={'video': ('match.mp4', b'video'), 'camera': ('camera.yaml', b'camera')})
+    identifier = response.json()['id']
+    folder = tmp_path / identifier
+    metadata = database.get_metadata(tmp_path, identifier)
+    metadata['status'] = 'completed'
+    database.save_bounding_boxes(tmp_path, identifier, [(1, 7, 0, 1, 2, 3, 4)])
+    database.save_result(folder, metadata, {'positions_requested': True, 'trajetorias': [{'id_rastreamento': 7, 'time': 0, 'posicoes': [{'instante': 0, 'x': .2, 'y': .3}]}], 'ball_actions': {'status': 'completed', 'events': [{'instante': 0, 'rotulo': 'Pass', 'confianca': .8}]}})
+    assert client.delete(f'/api/submissions/{identifier}').json() == {'deleted': True, 'files_removed': True}
+    assert not folder.exists()
+    assert client.get(f'/api/submissions/{identifier}').status_code == 404
+    assert client.get('/api/submissions').json() == []
+    with database.connect(tmp_path) as db:
+        for table in ('submissions', 'teams', 'trajectories', 'positions', 'ball_actions', 'bounding_boxes', 'pending_bounding_boxes'):
+            assert db.execute(f'SELECT count(*) FROM {table}').fetchone()[0] == 0
+
+
+def test_delete_refuses_processing_and_unknown_submission(client, tmp_path):
+    from app import database
+    identifier = client.post('/api/submissions', data={'generate_positions': 'false'}, files={'video': ('match.mp4', b'video')}).json()['id']
+    assert client.delete(f'/api/submissions/{identifier}').status_code == 409
+    assert (tmp_path / identifier / 'video.mp4').exists()
+    assert database.get_metadata(tmp_path, identifier)['status'] == 'received'
+    assert client.delete('/api/submissions/' + 'a' * 32).status_code == 404
+    assert client.delete('/api/submissions/invalid').status_code == 404
+
+
+def test_chunk_upload_writes_once_and_registers_submission(client, tmp_path):
+    payload = {'filename': 'match.mp4', 'size': '10', 'calibration_type': 'camera', 'processing_fps': '15'}
+    response = client.post('/api/uploads', data=payload, files={'camera': ('camera.yaml', b'camera')})
+    assert response.status_code == 201
+    upload_id = response.json()['id']
+    assert client.post(f'/api/uploads/{upload_id}/complete').status_code == 409
+    assert client.put(f'/api/uploads/{upload_id}?offset=0', content=b'12345').json()['offset'] == 5
+    assert client.put(f'/api/uploads/{upload_id}?offset=0', content=b'12345').json()['offset'] == 5
+    assert client.put(f'/api/uploads/{upload_id}?offset=0', content=b'other').status_code == 409
+    assert client.put(f'/api/uploads/{upload_id}?offset=6', content=b'67890').status_code == 409
+    assert client.put(f'/api/uploads/{upload_id}?offset=5', content=b'67890').json()['offset'] == 10
+    assert client.post(f'/api/uploads/{upload_id}/complete').status_code == 201
+    assert (tmp_path / upload_id / 'video.mp4').read_bytes() == b'1234567890'
+    assert (tmp_path / upload_id / 'camera.yaml').read_bytes() == b'camera'
+    result = client.get(f'/api/submissions/{upload_id}').json()
+    assert result['status'] == 'received'
+    assert result['video_filename'] == 'match.mp4'
+    assert not (tmp_path / ('.upload-' + upload_id)).exists()
+
+
+def test_chunk_upload_rejects_overflow_and_can_be_cancelled(client, tmp_path):
+    response = client.post('/api/uploads', data={'filename': 'game.webm', 'size': '3', 'generate_positions': 'false'})
+    identifier = response.json()['id']
+    assert client.put(f'/api/uploads/{identifier}?offset=0', content=b'1234').status_code == 409
+    assert client.put(f'/api/uploads/{identifier}?offset=0', content=b'123').status_code == 200
+    assert client.delete(f'/api/uploads/{identifier}').status_code == 204
+    assert not (tmp_path / ('.upload-' + identifier)).exists()
+    assert client.post(f'/api/uploads/{identifier}/complete').status_code == 404
+    assert client.post('/api/uploads', data={'filename': 'bad.mp4', 'size': '0', 'generate_positions': 'false'}).status_code == 422
+
+
+def test_chunk_upload_reports_insufficient_space(client, monkeypatch):
+    from collections import namedtuple
+    disk = namedtuple('disk', 'total used free')
+    monkeypatch.setattr(main.shutil, 'disk_usage', lambda path: disk(100, 99, 1))
+    response = client.post('/api/uploads', data={'filename': 'game.mp4', 'size': '10', 'generate_positions': 'false'})
+    assert response.status_code == 507
+    assert 'Espaço insuficiente' in response.json()['detail']
+
+
+def test_pending_upload_can_be_discovered_and_verified_before_resume(client, tmp_path):
+    response = client.post('/api/uploads', data={'filename': 'match.mp4', 'size': '10', 'generate_positions': 'false'})
+    identifier = response.json()['id']
+    assert client.put(f'/api/uploads/{identifier}?offset=0', content=b'12345').status_code == 200
+    assert client.get('/api/uploads').json() == [{'id': identifier, 'filename': 'match.mp4', 'size': 10, 'offset': 5}]
+    assert client.put(f'/api/uploads/{identifier}?offset=0', content=b'wrong').status_code == 409
+    assert (tmp_path / ('.upload-' + identifier) / 'video.mp4').read_bytes() == b'12345'
+    assert client.put(f'/api/uploads/{identifier}?offset=0', content=b'12345').json()['offset'] == 5
+    assert client.put(f'/api/uploads/{identifier}?offset=5', content=b'67890').status_code == 200
+    assert client.post(f'/api/uploads/{identifier}/complete').status_code == 201
+    assert client.get('/api/uploads').json() == []

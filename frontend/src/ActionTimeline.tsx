@@ -48,24 +48,24 @@ export default function ActionTimeline({ actions, duration, time, onSeek }: {
   }
 
   return <section className="analysis-panel action-timeline" aria-labelledby="actions-heading">
-    <div className="action-timeline-heading"><div><span className="section-kicker">LINHA DO TEMPO</span><h2 id="actions-heading">Ações da bola</h2></div><span className="action-count">{events.length} {events.length === 1 ? 'AÇÃO' : 'AÇÕES'}</span></div>
+    <h2 id="actions-heading" className="sr-only">Ações da bola</h2>
     {events.length === 0 ? <p>Nenhuma ação detectada neste trecho.</p> : <>
-      <p className="action-timeline-hint">Selecione uma ação para ir até o momento no vídeo. As ações são estimativas do modelo.</p>
-      <div className="timeline-filters" role="group" aria-label="Filtrar ações por tipo">
+      {validDuration ? <div className="timeline-single" aria-label="Linha do tempo das ações">
+        <div className="timeline-track">
+          <input className="timeline-seek" type="range" aria-label="Posição do vídeo" min="0" max={duration} step="0.01" value={Math.max(0, Math.min(time, duration))} onChange={event => onSeek(Number(event.currentTarget.value))}/>
+          <span className="timeline-playhead" style={{left: percent(time)}} aria-hidden="true"/>
+          {visibleEvents.filter(event => event.instante >= 0 && event.instante <= duration).map(event => <button key={event.index} type="button" className="timeline-marker" style={{left: percent(event.instante), backgroundColor: actionInfo(event.rotulo).color}} title={description(event)} aria-label={description(event)} onClick={() => onSeek(event.instante)}/>)}
+        </div>
+        <div className="timeline-time-labels"><span>0:00</span><span>{formatTime(duration)}</span></div>
+      </div> : <p className="action-timeline-hint">A duração do vídeo não está disponível para posicionar os eventos na linha do tempo.</p>}
+      <details className="timeline-filter-details"><summary>Filtrar ações</summary>      <div className="timeline-filters" role="group" aria-label="Filtrar ações por tipo">
         <button type="button" className={`timeline-filter ${activeType === null ? 'is-active' : ''}`} aria-pressed={activeType === null} onClick={() => setSelectedType(null)}>Todas</button>
         {types.map(type => {
           const info = actionInfo(type)
           return <button key={type} type="button" className={`timeline-filter ${activeType === type ? 'is-active' : ''}`} aria-pressed={activeType === type} onClick={() => setSelectedType(type)}><span className="timeline-swatch" style={{backgroundColor: info.color}}/>{info.label}</button>
         })}
       </div>
-      {validDuration ? <div className="timeline-single" aria-label="Linha do tempo das ações">
-        <div className="timeline-track">
-          <span className="timeline-playhead" style={{left: percent(time)}} aria-hidden="true"/>
-          {visibleEvents.filter(event => event.instante >= 0 && event.instante <= duration).map(event => <button key={event.index} type="button" className="timeline-marker" style={{left: percent(event.instante), backgroundColor: actionInfo(event.rotulo).color}} title={description(event)} aria-label={description(event)} onClick={() => onSeek(event.instante)}/>)}
-        </div>
-        <div className="timeline-time-labels"><span>0:00</span><span>{formatTime(duration)}</span></div>
-      </div> : <p className="action-timeline-hint">A duração do vídeo não está disponível para posicionar os eventos na linha do tempo.</p>}
-
+</details>
     </>}
   </section>
 }
